@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using TradeFlow.Api.Common.Errors;
 using TradeFlow.Api.Common.Security;
+using TradeFlow.Application.AI.Commands.ExecuteOperationsCopilot;
 using TradeFlow.Application.AI.Commands.ParseOrderDraft;
 using TradeFlow.Application.AI.Commands.ReindexKnowledgeBase;
 using TradeFlow.Application.AI.Exceptions;
@@ -12,6 +13,7 @@ using TradeFlow.Application.AI.Models;
 using TradeFlow.Application.AI.Queries.AskKnowledgeQuestion;
 using TradeFlow.Application.AI.Queries.StreamTradeBriefing;
 using TradeFlow.Application.AI.Rag;
+using TradeFlow.Application.AI.Tools;
 
 namespace TradeFlow.Api.Endpoints;
 
@@ -62,7 +64,26 @@ public static class AiEndpoints
             .ProducesProblem(StatusCodes.Status403Forbidden)
             .ProducesProblem(StatusCodes.Status503ServiceUnavailable);
 
+        group.MapPost("/operations/chat", ExecuteOperationsChatAsync)
+            .RequireAuthorization(TradeFlowPolicies.OrderReadPolicy)
+            .WithName("ExecuteOperationsChat")
+            .WithSummary("Executes secure LLM Tool Calling (auto Read Tools + Human-in-the-Loop gated Write Proposals) propagating JWT RBAC/BOLA.")
+            .Produces<OperationsCopilotResponse>(StatusCodes.Status200OK)
+            .ProducesProblem(StatusCodes.Status400BadRequest)
+            .ProducesProblem(StatusCodes.Status401Unauthorized)
+            .ProducesProblem(StatusCodes.Status403Forbidden)
+            .ProducesProblem(StatusCodes.Status503ServiceUnavailable);
+
         return app;
+    }
+
+    private static async Task<IResult> ExecuteOperationsChatAsync(
+        OperationsChatRequest request,
+        ISender sender,
+        CancellationToken cancellationToken)
+    {
+        var result = await sender.Send(new ExecuteOperationsCopilotCommand(request.Message), cancellationToken);
+        return result.ToHttpResult();
     }
 
     private static async Task<IResult> ReindexKnowledgeAsync(
@@ -148,5 +169,7 @@ public sealed record AskKnowledgeRequest(
     string Question,
     int? TopK = 5,
     Guid? FilterCustomerId = null);
+
+public sealed record OperationsChatRequest(string Message);
 
 public sealed record SseTokenDelta(string Type, string Text, string? Code = null);

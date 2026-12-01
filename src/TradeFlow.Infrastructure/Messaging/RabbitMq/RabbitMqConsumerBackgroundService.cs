@@ -49,69 +49,88 @@ public sealed class RabbitMqConsumerBackgroundService : BackgroundService
             return;
         }
 
-        var openChannels = new List<IChannel>(consumerDefinitions.Count);
-
-        try
+        while (!stoppingToken.IsCancellationRequested)
         {
-            var connection = await _connectionManager.GetConnectionAsync(stoppingToken);
+            var openChannels = new List<IChannel>(consumerDefinitions.Count);
 
-            foreach (var definition in consumerDefinitions)
+            try
             {
-                // Dedicated IChannel per consumer (never shared across concurrent consumers)
-                var channel = await connection.CreateChannelAsync(cancellationToken: stoppingToken);
-                openChannels.Add(channel);
+                var connection = await _connectionManager.GetConnectionAsync(stoppingToken);
 
-                await RabbitMqTopology.DeclareQueueWithDeadLetteringAsync(
-                    channel,
-                    definition.QueueName,
-                    definition.RoutingKeyPattern,
-                    stoppingToken);
-
-                // Backpressure: limit unacknowledged messages in flight per consumer channel
-                await channel.BasicQosAsync(
-                    prefetchSize: 0,
-                    prefetchCount: DefaultPrefetchCount,
-                    global: false,
-                    cancellationToken: stoppingToken);
-
-                var amqpConsumer = new AsyncEventingBasicConsumer(channel);
-                var capturedDefinition = definition;
-
-                amqpConsumer.ReceivedAsync += async (_, delivery) =>
+                foreach (var definition in consumerDefinitions)
                 {
-                    await HandleDeliveryAsync(channel, capturedDefinition.ConsumerName, capturedDefinition.QueueName, delivery, stoppingToken);
-                };
+                    // Dedicated IChannel per consumer (never shared across concurrent consumers)
+                    var channel = await connection.CreateChannelAsync(cancellationToken: stoppingToken);
+                    openChannels.Add(channel);
 
-                await channel.BasicConsumeAsync(
-                    queue: definition.QueueName,
-                    autoAck: false,
-                    consumer: amqpConsumer,
-                    cancellationToken: stoppingToken);
+                    await RabbitMqTopology.DeclareQueueWithDeadLetteringAsync(
+                        channel,
+                        definition.QueueName,
+                        definition.RoutingKeyPattern,
+                        stoppingToken);
 
-                _logger.LogInformation(
-                    "Started RabbitMQ push consumer {ConsumerName} on queue '{QueueName}' (RoutingKey: '{RoutingKey}')",
-                    definition.ConsumerName,
-                    definition.QueueName,
-                    definition.RoutingKeyPattern);
+                    // Backpressure: limit unacknowledged messages in flight per consumer channel
+                    await channel.BasicQosAsync(
+                        prefetchSize: 0,
+                        prefetchCount: DefaultPrefetchCount,
+                        global: false,
+                        cancellationToken: stoppingToken);
+
+                    var amqpConsumer = new AsyncEventingBasicConsumer(channel);
+                    var capturedDefinition = definition;
+
+                    amqpConsumer.ReceivedAsync += async (_, delivery) =>
+                    {
+                        await HandleDeliveryAsync(channel, capturedDefinition.ConsumerName, capturedDefinition.QueueName, delivery, stoppingToken);
+                    };
+
+                    await channel.BasicConsumeAsync(
+                        queue: definition.QueueName,
+                        autoAck: false,
+                        consumer: amqpConsumer,
+                        cancellationToken: stoppingToken);
+
+                    _logger.LogInformation(
+                        "Started RabbitMQ push consumer {ConsumerName} on queue '{QueueName}' (RoutingKey: '{RoutingKey}')",
+                        definition.ConsumerName,
+                        definition.QueueName,
+                        definition.RoutingKeyPattern);
+                }
+
+                await Task.Delay(Timeout.Infinite, stoppingToken);
             }
-
-            await Task.Delay(Timeout.Infinite, stoppingToken);
-        }
-        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
-        {
-            // Normal graceful shutdown
-        }
-        finally
-        {
-            foreach (var channel in openChannels)
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
+                // Normal graceful shutdown
+                break;
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(
+                    ex,
+                    "RabbitMQ broker is not reachable yet for background consumers. Retrying connection in 5 seconds...");
+
                 try
                 {
-                    await channel.DisposeAsync();
+                    await Task.Delay(TimeSpan.FromSeconds(5), stoppingToken);
                 }
-                catch
+                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
                 {
-                    // Ignore channel disposal errors during host shutdown
+                    break;
+                }
+            }
+            finally
+            {
+                foreach (var channel in openChannels)
+                {
+                    try
+                    {
+                        await channel.DisposeAsync();
+                    }
+                    catch
+                    {
+                        // Ignore channel disposal errors during host shutdown
+                    }
                 }
             }
         }

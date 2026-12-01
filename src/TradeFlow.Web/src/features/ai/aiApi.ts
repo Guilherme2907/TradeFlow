@@ -85,6 +85,41 @@ export async function reindexKnowledgeBase(): Promise<KnowledgeReindexDto> {
   });
 }
 
+export interface ExecutedToolCallTraceDto {
+  toolName: string;
+  kind: 'ReadAuto' | 'WriteHitlProposal' | string;
+  argumentsSummary: string;
+  outcomeSummary: string;
+  succeeded: boolean;
+  durationMs: number;
+}
+
+export interface PendingHitlActionDto {
+  proposalId: string;
+  actionType: 'SubmitOrder' | 'CancelOrder' | string;
+  orderId: string;
+  currentStatus: string;
+  currency: string;
+  totalAmount: number;
+  lineCount: number;
+  cancellationReason?: string | null;
+  confirmationPrompt: string;
+}
+
+export interface OperationsCopilotDto {
+  assistantReply: string;
+  executedTools: ExecutedToolCallTraceDto[];
+  pendingConfirmations: PendingHitlActionDto[];
+  telemetry: AiTokenUsageSummaryDto;
+}
+
+export async function executeOperationsChat(message: string): Promise<OperationsCopilotDto> {
+  return apiFetch<OperationsCopilotDto>('/api/ai/operations/chat', {
+    method: 'POST',
+    body: JSON.stringify({ message })
+  });
+}
+
 export async function parseOrderDraftWithAi(prompt: string): Promise<OrderDraftProposalDto> {
   return apiFetch<OrderDraftProposalDto>('/api/ai/orders/parse-draft', {
     method: 'POST',

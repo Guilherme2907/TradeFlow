@@ -11,8 +11,8 @@ namespace TradeFlow.Infrastructure.Modules.AI.Providers;
 
 /// <summary>
 /// Provider-agnostic <see cref="IChatClient"/> adapter for local Ollama inference (<c>/api/chat</c>).
-/// Enables zero-code swapping between cloud Google Gemini and local open-weights models (e.g., <c>llama3.2</c>, <c>qwen2.5</c>)
-/// simply by setting <c>AI:Provider=Ollama</c> (ADR-0020).
+/// Supports structured JSON schemas, NDJSON streaming, and native Function/Tool Calling (<c>tools</c> / <c>tool_calls</c>)
+/// for local models such as <c>llama3.2</c> and <c>qwen2.5</c> (ADR-0020 / ADR-0022).
 /// </summary>
 public sealed class OllamaChatClient : IChatClient
 {
@@ -31,8 +31,8 @@ public sealed class OllamaChatClient : IChatClient
         _options = options;
         _metadata = new ChatClientMetadata(
             providerName: "Ollama",
-            defaultModelId: options.Model,
-            providerUri: new Uri(options.BaseUrl));
+            providerUri: new Uri(options.BaseUrl),
+            defaultModelId: options.Model);
     }
 
     public async Task<ChatResponse> GetResponseAsync(
@@ -68,11 +68,12 @@ public sealed class OllamaChatClient : IChatClient
             }
 
             var ollamaResponse = await response.Content.ReadFromJsonAsync<OllamaChatResponse>(WireJsonOptions, cancellationToken);
-            var text = ollamaResponse?.Message?.Content ?? string.Empty;
+            var (assistantMessage, hasToolCalls) = ParseAssistantMessage(ollamaResponse);
 
-            var result = new ChatResponse(new ChatMessage(ChatRole.Assistant, text))
+            var result = new ChatResponse(assistantMessage)
             {
-                ModelId = ollamaResponse?.Model ?? model
+                ModelId = ollamaResponse?.Model ?? model,
+                FinishReason = hasToolCalls ? ChatFinishReason.ToolCalls : ChatFinishReason.Stop
             };
 
             if (ollamaResponse is not null)
@@ -159,7 +160,6 @@ public sealed class OllamaChatClient : IChatClient
 
     public void Dispose()
     {
-        // HttpClient lifetime is managed by IHttpClientFactory.
     }
 
     private static OllamaChatRequest BuildRequestPayload(
@@ -168,16 +168,60 @@ public sealed class OllamaChatClient : IChatClient
         ChatOptions? options,
         bool stream)
     {
-        var wireMessages = messages
-            .Select(m => new OllamaMessage(
-                Role: m.Role == ChatRole.System
-                    ? "system"
-                    : m.Role == ChatRole.Assistant ? "assistant" : "user",
-                Content: m.Text))
-            .ToList();
+        var wireMessages = new List<OllamaMessage>();
+
+        foreach (var msg in messages)
+        {
+            if (msg.Role == ChatRole.Tool)
+            {
+                foreach (var frc in msg.Contents.OfType<FunctionResultContent>())
+                {
+                    var serialized = frc.Result is string s
+                        ? s
+                        : JsonSerializer.Serialize(frc.Result, WireJsonOptions);
+                    wireMessages.Add(new OllamaMessage("tool", serialized));
+                }
+
+                continue;
+            }
+
+            if (msg.Role == ChatRole.Assistant)
+            {
+                var fcs = msg.Contents.OfType<FunctionCallContent>().ToList();
+                IReadOnlyList<OllamaToolCall>? toolCalls = fcs.Count > 0
+                    ? fcs.Select(fc => new OllamaToolCall(
+                        new OllamaFunctionInvocation(
+                            fc.Name,
+                            fc.Arguments ?? new Dictionary<string, object?>())))
+                        .ToList()
+                    : null;
+
+                wireMessages.Add(new OllamaMessage("assistant", msg.Text ?? string.Empty, toolCalls));
+                continue;
+            }
+
+            var role = msg.Role == ChatRole.System ? "system" : "user";
+            wireMessages.Add(new OllamaMessage(role, msg.Text ?? string.Empty));
+        }
+
+        IReadOnlyList<OllamaToolDefinition>? tools = null;
+        if (options?.Tools is { Count: > 0 })
+        {
+            var mapped = options.Tools
+                .OfType<AIFunctionDeclaration>()
+                .Select(fn => new OllamaToolDefinition(
+                    "function",
+                    new OllamaToolFunctionSpec(fn.Name, fn.Description, fn.JsonSchema)))
+                .ToList();
+
+            if (mapped.Count > 0)
+            {
+                tools = mapped;
+            }
+        }
 
         object? format = null;
-        if (options?.ResponseFormat is ChatResponseFormatJson jsonFormat)
+        if (tools is null && options?.ResponseFormat is ChatResponseFormatJson jsonFormat)
         {
             format = jsonFormat.Schema is { ValueKind: not JsonValueKind.Undefined and not JsonValueKind.Null } schemaElement
                 ? schemaElement
@@ -188,7 +232,58 @@ public sealed class OllamaChatClient : IChatClient
             ? new OllamaModelOptions(options.Temperature.Value)
             : null;
 
-        return new OllamaChatRequest(model, wireMessages, stream, format, modelOptions);
+        return new OllamaChatRequest(model, wireMessages, stream, format, tools, modelOptions);
+    }
+
+    private static (ChatMessage Message, bool HasToolCalls) ParseAssistantMessage(OllamaChatResponse? response)
+    {
+        var contents = new List<AIContent>();
+        var hasToolCalls = false;
+
+        if (!string.IsNullOrEmpty(response?.Message?.Content))
+        {
+            contents.Add(new TextContent(response.Message.Content));
+        }
+
+        var wireCalls = response?.Message?.ToolCalls;
+        if (wireCalls is { Count: > 0 })
+        {
+            var idx = 0;
+            foreach (var tc in wireCalls)
+            {
+                if (string.IsNullOrWhiteSpace(tc.Function?.Name))
+                {
+                    continue;
+                }
+
+                hasToolCalls = true;
+                var args = ConvertArgs(tc.Function.Arguments);
+                contents.Add(new FunctionCallContent($"ollama_call_{++idx}", tc.Function.Name, args));
+            }
+        }
+
+        return (new ChatMessage(ChatRole.Assistant, contents), hasToolCalls);
+    }
+
+    private static IDictionary<string, object?> ConvertArgs(object? raw)
+    {
+        var dict = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
+        if (raw is JsonElement { ValueKind: JsonValueKind.Object } el)
+        {
+            foreach (var p in el.EnumerateObject())
+            {
+                dict[p.Name] = p.Value.Clone();
+            }
+
+            return dict;
+        }
+
+        if (raw is IDictionary<string, object?> existing)
+        {
+            return existing;
+        }
+
+        return dict;
     }
 
     private sealed record OllamaChatRequest(
@@ -196,9 +291,28 @@ public sealed class OllamaChatClient : IChatClient
         IReadOnlyList<OllamaMessage> Messages,
         bool Stream,
         object? Format,
+        IReadOnlyList<OllamaToolDefinition>? Tools,
         OllamaModelOptions? Options);
 
-    private sealed record OllamaMessage(string Role, string Content);
+    private sealed record OllamaToolDefinition(
+        string Type,
+        OllamaToolFunctionSpec Function);
+
+    private sealed record OllamaToolFunctionSpec(
+        string Name,
+        string? Description,
+        JsonElement Parameters);
+
+    private sealed record OllamaMessage(
+        string Role,
+        string Content,
+        [property: JsonPropertyName("tool_calls")] IReadOnlyList<OllamaToolCall>? ToolCalls = null);
+
+    private sealed record OllamaToolCall(OllamaFunctionInvocation? Function);
+
+    private sealed record OllamaFunctionInvocation(
+        string Name,
+        object? Arguments);
 
     private sealed record OllamaModelOptions(float Temperature);
 

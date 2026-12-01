@@ -2,10 +2,16 @@ using TradeFlow.Application.Common.Models;
 
 namespace TradeFlow.Application.Inventory.Contracts;
 
+public sealed record InventoryStockSnapshot(
+    Guid ProductId,
+    string Sku,
+    int QuantityOnHand,
+    int AllocatedQuantity,
+    int AvailableQuantity);
+
 /// <summary>
 /// Public in-process contract interface exposed by the Inventory bounded context.
-/// Consumed by the Orders context to perform stock reservation and release
-/// without coupling to internal Inventory domain entities or repositories.
+/// Consumed by external modules (Orders, AI Operations Copilot) without coupling to internal Inventory domain entities.
 /// </summary>
 public interface IInventoryModule
 {
@@ -15,5 +21,9 @@ public interface IInventoryModule
 
     Task<Result> ReleaseStockAsync(
         Guid orderId,
+        CancellationToken cancellationToken = default);
+
+    Task<IReadOnlyList<InventoryStockSnapshot>> GetStockSnapshotsAsync(
+        string? skuFilter = null,
         CancellationToken cancellationToken = default);
 }

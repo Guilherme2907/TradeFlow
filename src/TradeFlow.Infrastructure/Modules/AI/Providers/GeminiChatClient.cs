@@ -13,8 +13,9 @@ namespace TradeFlow.Infrastructure.Modules.AI.Providers;
 
 /// <summary>
 /// Provider-agnostic <see cref="IChatClient"/> adapter for Google Gemini REST API (<c>v1beta</c>).
-/// Supports native constrained decoding (<c>responseJsonSchema</c>), SSE token streaming,
-/// token usage reporting, and <c>x-goog-api-key</c> header hygiene (ADR-0020).
+/// Supports native constrained decoding (<c>responseJsonSchema</c>), native Function/Tool Calling
+/// (<c>functionDeclarations</c> / <c>functionCall</c> / <c>functionResponse</c>), SSE token streaming,
+/// token usage reporting, and <c>x-goog-api-key</c> header hygiene (ADR-0020 / ADR-0022).
 /// </summary>
 public sealed class GeminiChatClient : IChatClient
 {
@@ -33,8 +34,8 @@ public sealed class GeminiChatClient : IChatClient
         _options = options;
         _metadata = new ChatClientMetadata(
             providerName: "GoogleGemini",
-            defaultModelId: options.Model,
-            providerUri: new Uri(options.BaseUrl));
+            providerUri: new Uri(options.BaseUrl),
+            defaultModelId: options.Model);
     }
 
     public async Task<ChatResponse> GetResponseAsync(
@@ -57,12 +58,12 @@ public sealed class GeminiChatClient : IChatClient
         await EnsureSuccessOrThrowAsync(response, cancellationToken);
 
         var geminiResponse = await response.Content.ReadFromJsonAsync<GeminiGenerateContentResponse>(WireJsonOptions, cancellationToken);
-        var text = ExtractCandidateText(geminiResponse);
+        var (chatMessage, hasToolCalls) = ParseAssistantMessage(geminiResponse);
 
-        var chatMessage = new ChatMessage(ChatRole.Assistant, text);
         var result = new ChatResponse(chatMessage)
         {
-            ModelId = geminiResponse?.ModelVersion ?? model
+            ModelId = geminiResponse?.ModelVersion ?? model,
+            FinishReason = hasToolCalls ? ChatFinishReason.ToolCalls : ChatFinishReason.Stop
         };
 
         if (geminiResponse?.UsageMetadata is { } usage)
@@ -143,7 +144,6 @@ public sealed class GeminiChatClient : IChatClient
 
     public void Dispose()
     {
-        // HttpClient lifetime is managed by IHttpClientFactory.
     }
 
     private string ResolveApiKey()
@@ -168,6 +168,7 @@ public sealed class GeminiChatClient : IChatClient
     {
         var systemBuilder = new StringBuilder();
         var contents = new List<GeminiContent>();
+        var callIdToFunctionName = new Dictionary<string, string>(StringComparer.Ordinal);
 
         foreach (var msg in messages)
         {
@@ -186,28 +187,92 @@ public sealed class GeminiChatClient : IChatClient
                 continue;
             }
 
-            var role = msg.Role == ChatRole.Assistant ? "model" : "user";
-            contents.Add(new GeminiContent(role, [new GeminiPart(msg.Text)]));
+            if (msg.Role == ChatRole.Assistant)
+            {
+                var modelParts = new List<GeminiPart>();
+                if (!string.IsNullOrWhiteSpace(msg.Text))
+                {
+                    modelParts.Add(new GeminiPart(Text: msg.Text));
+                }
+
+                foreach (var fc in msg.Contents.OfType<FunctionCallContent>())
+                {
+                    callIdToFunctionName[fc.CallId] = fc.Name;
+                    modelParts.Add(new GeminiPart(
+                        FunctionCall: new GeminiFunctionCall(
+                            fc.Name,
+                            fc.Arguments ?? new Dictionary<string, object?>())));
+                }
+
+                if (modelParts.Count > 0)
+                {
+                    contents.Add(new GeminiContent("model", modelParts));
+                }
+
+                continue;
+            }
+
+            if (msg.Role == ChatRole.Tool)
+            {
+                var toolParts = new List<GeminiPart>();
+                foreach (var frc in msg.Contents.OfType<FunctionResultContent>())
+                {
+                    var fnName = callIdToFunctionName.TryGetValue(frc.CallId, out var mapped)
+                        ? mapped
+                        : frc.CallId;
+
+                    toolParts.Add(new GeminiPart(
+                        FunctionResponse: new GeminiFunctionResponse(
+                            fnName,
+                            new Dictionary<string, object?> { ["result"] = frc.Result })));
+                }
+
+                if (toolParts.Count > 0)
+                {
+                    contents.Add(new GeminiContent("user", toolParts));
+                }
+
+                continue;
+            }
+
+            contents.Add(new GeminiContent("user", [new GeminiPart(Text: msg.Text)]));
         }
 
         if (contents.Count == 0)
         {
-            contents.Add(new GeminiContent("user", [new GeminiPart(string.Empty)]));
+            contents.Add(new GeminiContent("user", [new GeminiPart(Text: string.Empty)]));
         }
 
         GeminiContent? systemInstruction = systemBuilder.Length > 0
-            ? new GeminiContent(null, [new GeminiPart(systemBuilder.ToString())])
+            ? new GeminiContent(null, [new GeminiPart(Text: systemBuilder.ToString())])
             : null;
+
+        IReadOnlyList<GeminiToolBundle>? tools = null;
+        if (options?.Tools is { Count: > 0 })
+        {
+            var declarations = options.Tools
+                .OfType<AIFunctionDeclaration>()
+                .Select(fn => new GeminiFunctionDeclaration(
+                    fn.Name,
+                    fn.Description,
+                    SanitizeToolParametersSchema(fn.JsonSchema)))
+                .ToList();
+
+            if (declarations.Count > 0)
+            {
+                tools = [new GeminiToolBundle(declarations)];
+            }
+        }
 
         string? responseMimeType = null;
         JsonNode? responseJsonSchema = null;
 
-        if (options?.ResponseFormat is ChatResponseFormatJson jsonFormat)
+        if (tools is null && options?.ResponseFormat is ChatResponseFormatJson jsonFormat)
         {
             responseMimeType = "application/json";
             if (jsonFormat.Schema is { ValueKind: not JsonValueKind.Undefined and not JsonValueKind.Null } schemaElement)
             {
-                responseJsonSchema = SanitizeJsonSchema(schemaElement);
+                responseJsonSchema = SanitizeJsonSchema(schemaElement, stripAdditionalProperties: false);
             }
         }
 
@@ -217,18 +282,95 @@ public sealed class GeminiChatClient : IChatClient
             ResponseMimeType: responseMimeType,
             ResponseJsonSchema: responseJsonSchema);
 
-        return new GeminiGenerateContentRequest(systemInstruction, contents, generationConfig);
+        return new GeminiGenerateContentRequest(systemInstruction, contents, tools, generationConfig);
     }
 
-    private static JsonNode? SanitizeJsonSchema(JsonElement schemaElement)
+    private static JsonNode? SanitizeToolParametersSchema(JsonElement schemaElement)
+    {
+        if (schemaElement.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null)
+        {
+            return null;
+        }
+
+        var sanitized = SanitizeJsonSchema(schemaElement, stripAdditionalProperties: true);
+        if (sanitized is JsonObject obj &&
+            (obj["properties"] is not JsonObject props || props.Count == 0))
+        {
+            return null;
+        }
+
+        return sanitized;
+    }
+
+    private static JsonNode? SanitizeJsonSchema(JsonElement schemaElement, bool stripAdditionalProperties)
     {
         var node = JsonNode.Parse(schemaElement.GetRawText());
+        CleanSchemaRecursive(node, stripAdditionalProperties);
+        return node;
+    }
+
+    private static void CleanSchemaRecursive(JsonNode? node, bool stripAdditionalProperties)
+    {
         if (node is JsonObject obj)
         {
             obj.Remove("$schema");
+            if (stripAdditionalProperties)
+            {
+                obj.Remove("additionalProperties");
+            }
+
+            foreach (var kvp in obj.ToList())
+            {
+                CleanSchemaRecursive(kvp.Value, stripAdditionalProperties);
+            }
+        }
+        else if (node is JsonArray arr)
+        {
+            foreach (var item in arr)
+            {
+                CleanSchemaRecursive(item, stripAdditionalProperties);
+            }
+        }
+    }
+
+    private static (ChatMessage Message, bool HasToolCalls) ParseAssistantMessage(GeminiGenerateContentResponse? response)
+    {
+        var parts = response?.Candidates?.FirstOrDefault()?.Content?.Parts ?? [];
+        var contents = new List<AIContent>();
+        var hasToolCalls = false;
+        var idx = 0;
+
+        foreach (var part in parts)
+        {
+            if (part.FunctionCall is { Name.Length: > 0 } fc)
+            {
+                hasToolCalls = true;
+                var args = ConvertJsonArgsToDictionary(fc.Args);
+                contents.Add(new FunctionCallContent($"gemini_call_{++idx}", fc.Name, args));
+            }
+            else if (!string.IsNullOrEmpty(part.Text))
+            {
+                contents.Add(new TextContent(part.Text));
+            }
         }
 
-        return node;
+        return (new ChatMessage(ChatRole.Assistant, contents), hasToolCalls);
+    }
+
+    private static IDictionary<string, object?> ConvertJsonArgsToDictionary(JsonElement? argsElement)
+    {
+        var dict = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
+        if (argsElement is not { ValueKind: JsonValueKind.Object } obj)
+        {
+            return dict;
+        }
+
+        foreach (var prop in obj.EnumerateObject())
+        {
+            dict[prop.Name] = prop.Value.Clone();
+        }
+
+        return dict;
     }
 
     private static string ExtractCandidateText(GeminiGenerateContentResponse? response)
@@ -275,13 +417,33 @@ public sealed class GeminiChatClient : IChatClient
     private sealed record GeminiGenerateContentRequest(
         GeminiContent? SystemInstruction,
         IReadOnlyList<GeminiContent> Contents,
+        IReadOnlyList<GeminiToolBundle>? Tools,
         GeminiGenerationConfig GenerationConfig);
+
+    private sealed record GeminiToolBundle(
+        IReadOnlyList<GeminiFunctionDeclaration> FunctionDeclarations);
+
+    private sealed record GeminiFunctionDeclaration(
+        string Name,
+        string? Description,
+        JsonNode? Parameters);
 
     private sealed record GeminiContent(
         string? Role,
         IReadOnlyList<GeminiPart> Parts);
 
-    private sealed record GeminiPart(string? Text);
+    private sealed record GeminiPart(
+        string? Text = null,
+        GeminiFunctionCall? FunctionCall = null,
+        GeminiFunctionResponse? FunctionResponse = null);
+
+    private sealed record GeminiFunctionCall(
+        string Name,
+        object? Args);
+
+    private sealed record GeminiFunctionResponse(
+        string Name,
+        IDictionary<string, object?> Response);
 
     private sealed record GeminiGenerationConfig(
         float? Temperature,
@@ -300,4 +462,19 @@ public sealed class GeminiChatClient : IChatClient
         long PromptTokenCount,
         long CandidatesTokenCount,
         long? TotalTokenCount);
+
+    private static IDictionary<string, object?> ConvertJsonArgsToDictionary(object? rawArgs)
+    {
+        if (rawArgs is JsonElement el)
+        {
+            return ConvertJsonArgsToDictionary((JsonElement?)el);
+        }
+
+        if (rawArgs is IDictionary<string, object?> existing)
+        {
+            return existing;
+        }
+
+        return new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
+    }
 }

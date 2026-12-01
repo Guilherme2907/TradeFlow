@@ -89,4 +89,40 @@ public class InventoryModule : IInventoryModule
         // Reserved for order cancellation / timeout flows in Phase 2
         return Task.FromResult(Result.Success());
     }
+
+    public async Task<IReadOnlyList<InventoryStockSnapshot>> GetStockSnapshotsAsync(
+        string? skuFilter = null,
+        CancellationToken cancellationToken = default)
+    {
+        if (!string.IsNullOrWhiteSpace(skuFilter))
+        {
+            var single = await _inventoryRepository.GetBySkuAsync(skuFilter.Trim(), cancellationToken);
+            if (single is not null)
+            {
+                return
+                [
+                    new InventoryStockSnapshot(
+                        single.ProductId.Value,
+                        single.Sku,
+                        single.QuantityOnHand,
+                        single.AllocatedQuantity,
+                        single.AvailableQuantity)
+                ];
+            }
+        }
+
+        var all = await _inventoryRepository.GetAllAsync(cancellationToken);
+        var filtered = string.IsNullOrWhiteSpace(skuFilter)
+            ? all
+            : all.Where(x => x.Sku.Contains(skuFilter.Trim(), StringComparison.OrdinalIgnoreCase)).ToList();
+
+        return filtered
+            .Select(x => new InventoryStockSnapshot(
+                x.ProductId.Value,
+                x.Sku,
+                x.QuantityOnHand,
+                x.AllocatedQuantity,
+                x.AvailableQuantity))
+            .ToList();
+    }
 }

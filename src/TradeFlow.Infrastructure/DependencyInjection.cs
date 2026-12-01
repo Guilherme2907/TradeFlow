@@ -11,7 +11,9 @@ using TradeFlow.Application.Customers.Contracts;
 using TradeFlow.Application.Customers.Services;
 using TradeFlow.Application.Inventory.Contracts;
 using TradeFlow.Application.Inventory.Services;
+using TradeFlow.Application.Orders.Contracts;
 using TradeFlow.Application.Orders.Gateways;
+using TradeFlow.Application.Orders.Services;
 using TradeFlow.Domain.Catalog;
 using TradeFlow.Domain.Customers;
 using TradeFlow.Domain.Inventory;
@@ -72,6 +74,7 @@ public static class DependencyInjection
         services.AddScoped<IInventoryModule, InventoryModule>();
         services.AddScoped<ICatalogModule, CatalogModule>();
         services.AddScoped<ICustomersModule, CustomersModule>();
+        services.AddScoped<IOrdersModule, OrdersModule>();
         services.AddScoped<IInventoryReservationService, InventoryReservationServiceAdapter>();
         services.AddScoped<ICatalogGateway, CatalogGatewayAdapter>();
         services.AddScoped<IUnitOfWork, UnitOfWork>();

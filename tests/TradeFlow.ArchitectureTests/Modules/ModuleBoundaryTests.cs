@@ -232,7 +232,8 @@ public class ModuleBoundaryTests
                 CustomersDomainNamespace,
                 InventoryServicesNamespace,
                 CatalogServicesNamespace,
-                "TradeFlow.Application.Customers.Services")
+                "TradeFlow.Application.Customers.Services",
+                "TradeFlow.Application.Orders.Services")
             .GetResult();
 
         result.IsSuccessful.Should().BeTrue(
