@@ -24,6 +24,7 @@
     <ProjectReference Include="..\..\src\TradeFlow.Application\TradeFlow.Application.csproj" />
     <ProjectReference Include="..\..\src\TradeFlow.Infrastructure\TradeFlow.Infrastructure.csproj" />
     <ProjectReference Include="..\..\src\TradeFlow.Api\TradeFlow.Api.csproj" />
+    <ProjectReference Include="..\..\src\TradeFlow.McpServer\TradeFlow.McpServer.csproj" />
   </ItemGroup>
 
 </Project>

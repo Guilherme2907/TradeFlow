@@ -41,4 +41,31 @@ public sealed class CustomersModule : ICustomersModule
 
         return snapshots;
     }
+
+    public async Task<CustomerRiskProfileSnapshot?> GetCustomerRiskProfileAsync(
+        Guid customerId,
+        CancellationToken cancellationToken = default)
+    {
+        var account = await _repository.GetByIdAsync(new CustomerAccountId(customerId), cancellationToken);
+        if (account is null)
+        {
+            return null;
+        }
+
+        var now = DateTimeOffset.UtcNow;
+        var activeContracts = account.Contracts
+            .Where(c => c.IsActive && c.ExpiresAt >= now)
+            .ToList();
+
+        return new CustomerRiskProfileSnapshot(
+            account.Id.Value,
+            account.CompanyName,
+            account.Tier.ToString(),
+            account.CreditLimit,
+            account.Currency,
+            account.PaymentTermsDays,
+            account.IsActive,
+            activeContracts.Count,
+            activeContracts.Count > 0 ? activeContracts.Max(c => c.DiscountPercent) : 0m);
+    }
 }

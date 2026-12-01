@@ -173,6 +173,54 @@ public sealed class OrdersModule : IOrdersModule
             cancelDenial));
     }
 
+    public async Task<Result<OrderReadinessSnapshot>> GetOrderReadinessSnapshotForCurrentUserAsync(
+        Guid orderId,
+        CancellationToken cancellationToken = default)
+    {
+        if (!_currentUser.IsAuthenticated)
+        {
+            return Result.Failure<OrderReadinessSnapshot>(
+                Error.Unauthorized("AUTH_REQUIRED", "Authentication is required."));
+        }
+
+        var order = await _orderRepository.GetByIdAsync(new OrderId(orderId), cancellationToken);
+        if (order is null)
+        {
+            return Result.Failure<OrderReadinessSnapshot>(
+                Error.NotFound("ORDER_NOT_FOUND", $"Order '{orderId}' was not found."));
+        }
+
+        var isPrivileged = _currentUser.IsInRole(TradeFlowRoles.Admin) ||
+                           _currentUser.IsInRole(TradeFlowRoles.ComplianceAuditor) ||
+                           _currentUser.IsInRole(TradeFlowRoles.RiskManager);
+
+        if (!isPrivileged &&
+            (_currentUser.CustomerId is null || order.CustomerId.Value != _currentUser.CustomerId.Value))
+        {
+            return Result.Failure<OrderReadinessSnapshot>(
+                Error.Forbidden("ORDER_TENANT_FORBIDDEN", "You do not have permission to assess an order belonging to another tenant."));
+        }
+
+        var lines = order.Lines
+            .Select(l => new OrderReadinessLineSnapshot(
+                l.ProductId.Value,
+                l.Sku,
+                l.ProductName,
+                l.UnitPrice.Amount,
+                l.Quantity,
+                l.LineTotal.Amount))
+            .ToList();
+
+        return Result.Success(new OrderReadinessSnapshot(
+            order.Id.Value,
+            order.CustomerId.Value,
+            order.Status.ToString(),
+            order.Currency,
+            order.TotalAmount.Amount,
+            order.MinimumOrderValue?.Amount,
+            lines));
+    }
+
     private Result<CustomerId?> ResolveReadTenantScope()
     {
         if (!_currentUser.IsAuthenticated)

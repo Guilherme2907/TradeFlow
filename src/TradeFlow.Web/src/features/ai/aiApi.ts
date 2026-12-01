@@ -120,6 +120,34 @@ export async function executeOperationsChat(message: string): Promise<Operations
   });
 }
 
+export interface RiskCheckItemDto {
+  stage: string;
+  status: 'Passed' | 'Caution' | 'Blocked' | string;
+  detail: string;
+  durationMs: number;
+}
+
+export interface OrderRiskAssessmentDto {
+  orderId: string;
+  orderStatus: string;
+  verdict: 'Ready' | 'Caution' | 'Blocked' | string;
+  orderTotalAmount: number;
+  currency: string;
+  companyName?: string | null;
+  customerCreditLimit?: number | null;
+  deterministicChecks: RiskCheckItemDto[];
+  executiveBrief: string;
+  recommendedActions: string[];
+  telemetry: AiTokenUsageSummaryDto;
+}
+
+export async function assessOrderRisk(orderId: string): Promise<OrderRiskAssessmentDto> {
+  return apiFetch<OrderRiskAssessmentDto>(`/api/ai/orders/${orderId}/assess-risk`, {
+    method: 'POST',
+    body: JSON.stringify({})
+  });
+}
+
 export async function parseOrderDraftWithAi(prompt: string): Promise<OrderDraftProposalDto> {
   return apiFetch<OrderDraftProposalDto>('/api/ai/orders/parse-draft', {
     method: 'POST',

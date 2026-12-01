@@ -125,4 +125,26 @@ public class InventoryModule : IInventoryModule
                 x.AvailableQuantity))
             .ToList();
     }
+
+    public async Task<IReadOnlyList<InventoryStockSnapshot>> GetStockByProductIdsAsync(
+        IReadOnlyCollection<Guid> productIds,
+        CancellationToken cancellationToken = default)
+    {
+        if (productIds.Count == 0)
+        {
+            return [];
+        }
+
+        var domainIds = productIds.Distinct().Select(id => new ProductId(id)).ToList();
+        var items = await _inventoryRepository.GetByProductIdsAsync(domainIds, cancellationToken);
+
+        return items
+            .Select(x => new InventoryStockSnapshot(
+                x.ProductId.Value,
+                x.Sku,
+                x.QuantityOnHand,
+                x.AllocatedQuantity,
+                x.AvailableQuantity))
+            .ToList();
+    }
 }

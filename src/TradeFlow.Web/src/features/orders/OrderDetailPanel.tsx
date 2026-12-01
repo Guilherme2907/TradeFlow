@@ -1,8 +1,10 @@
-import { useState, type FormEvent } from 'react';
-import { Ban, CheckCircle2 } from 'lucide-react';
+import { useEffect, useState, type FormEvent } from 'react';
+import { useMutation } from '@tanstack/react-query';
+import { Ban, CheckCircle2, ShieldCheck } from 'lucide-react';
 import { ErrorBanner } from '../../shared/components/ErrorBanner';
 import { StatusBadge } from '../../shared/components/StatusBadge';
 import { formatCurrency, formatShortId, formatTimestamp } from '../../shared/utils/formatters';
+import { assessOrderRisk, type OrderRiskAssessmentDto } from '../ai/aiApi';
 import type { OrderResponse } from './types';
 import { useCancelOrderMutation, useSubmitOrderMutation } from './useOrdersQueries';
 
@@ -19,9 +21,19 @@ export function OrderDetailPanel({
 }: OrderDetailPanelProps) {
   const [cancelReason, setCancelReason] = useState('Customer requested cancellation');
   const [showCancelForm, setShowCancelForm] = useState(false);
+  const [riskReport, setRiskReport] = useState<OrderRiskAssessmentDto | null>(null);
 
   const submitMutation = useSubmitOrderMutation();
   const cancelMutation = useCancelOrderMutation();
+  const riskMutation = useMutation({
+    mutationFn: (id: string) => assessOrderRisk(id),
+    onSuccess: (data) => setRiskReport(data)
+  });
+
+  useEffect(() => {
+    setRiskReport(null);
+    riskMutation.reset();
+  }, [order.orderId]);
 
   const isDraft = order.status === 'Draft';
   const isCancelled = order.status === 'Cancelled';
@@ -145,6 +157,16 @@ export function OrderDetailPanel({
       ) : null}
 
       <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+        <button
+          type="button"
+          className="tf-btn-secondary"
+          disabled={riskMutation.isPending}
+          onClick={() => riskMutation.mutate(order.orderId)}
+        >
+          <ShieldCheck size={15} />
+          {riskMutation.isPending ? 'Assessing Risk...' : 'Assess Risk & Readiness'}
+        </button>
+
         {isDraft && canWriteOrders ? (
           <button
             type="button"
@@ -169,6 +191,63 @@ export function OrderDetailPanel({
           </button>
         ) : null}
       </div>
+
+      {riskMutation.error ? (
+        <div style={{ marginTop: 12 }}>
+          <ErrorBanner error={riskMutation.error} onDismiss={() => riskMutation.reset()} />
+        </div>
+      ) : null}
+
+      {riskReport ? (
+        <div
+          style={{
+            marginTop: 14,
+            padding: 12,
+            borderRadius: 'var(--tf-radius-sm)',
+            background:
+              riskReport.verdict === 'Blocked'
+                ? 'rgba(239, 68, 68, 0.09)'
+                : riskReport.verdict === 'Caution'
+                  ? 'rgba(245, 158, 11, 0.09)'
+                  : 'rgba(16, 185, 129, 0.09)',
+            border:
+              riskReport.verdict === 'Blocked'
+                ? '1px solid rgba(239, 68, 68, 0.35)'
+                : riskReport.verdict === 'Caution'
+                  ? '1px solid rgba(245, 158, 11, 0.35)'
+                  : '1px solid rgba(16, 185, 129, 0.35)',
+            display: 'grid',
+            gap: 8
+          }}
+        >
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+            <strong style={{ fontSize: 12 }}>
+              Trade Risk Verdict: {riskReport.verdict.toUpperCase()}
+            </strong>
+            <span className="tf-mono" style={{ fontSize: 10, color: 'var(--tf-text-muted)' }}>
+              {riskReport.telemetry.provider} · {riskReport.telemetry.latencyMs}ms
+            </span>
+          </div>
+
+          <p style={{ margin: 0, fontSize: 12, lineHeight: 1.5, color: 'var(--tf-text-primary)' }}>
+            {riskReport.executiveBrief}
+          </p>
+
+          <ul style={{ listStyle: 'none', margin: 0, padding: 0, display: 'grid', gap: 4 }}>
+            {riskReport.deterministicChecks.map((chk) => (
+              <li key={chk.stage} className="tf-mono" style={{ fontSize: 11, color: 'var(--tf-text-secondary)' }}>
+                [{chk.status}] {chk.stage}: {chk.detail}
+              </li>
+            ))}
+          </ul>
+
+          {riskReport.recommendedActions.length > 0 ? (
+            <div style={{ fontSize: 11, color: 'var(--tf-text-muted)' }}>
+              <strong>Next:</strong> {riskReport.recommendedActions.join(' · ')}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
 
       {showCancelForm ? (
         <form onSubmit={handleCancelOrder} style={{ marginTop: 14, display: 'grid', gap: 10 }}>

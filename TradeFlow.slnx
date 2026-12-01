@@ -4,6 +4,7 @@
     <Project Path="src/TradeFlow.Application/TradeFlow.Application.csproj" />
     <Project Path="src/TradeFlow.Domain/TradeFlow.Domain.csproj" />
     <Project Path="src/TradeFlow.Infrastructure/TradeFlow.Infrastructure.csproj" />
+    <Project Path="src/TradeFlow.McpServer/TradeFlow.McpServer.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/TradeFlow.Api.IntegrationTests/TradeFlow.Api.IntegrationTests.csproj" />

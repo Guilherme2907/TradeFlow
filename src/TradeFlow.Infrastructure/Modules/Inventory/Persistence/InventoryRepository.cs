@@ -19,6 +19,22 @@ public class InventoryRepository : IInventoryRepository
             .FirstOrDefaultAsync(x => x.ProductId == productId, cancellationToken);
     }
 
+    public async Task<IReadOnlyList<InventoryItem>> GetByProductIdsAsync(
+        IReadOnlyCollection<ProductId> productIds,
+        CancellationToken cancellationToken = default)
+    {
+        if (productIds.Count == 0)
+        {
+            return [];
+        }
+
+        var distinctIds = productIds.Distinct().ToList();
+        return await _context.InventoryItems
+            .AsNoTracking()
+            .Where(x => distinctIds.Contains(x.ProductId))
+            .ToListAsync(cancellationToken);
+    }
+
     public async Task<InventoryItem?> GetByProductIdForUpdateAsync(ProductId productId, CancellationToken cancellationToken = default)
     {
         return await _context.InventoryItems

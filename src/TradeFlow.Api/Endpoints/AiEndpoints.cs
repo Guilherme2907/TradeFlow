@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using TradeFlow.Api.Common.Errors;
 using TradeFlow.Api.Common.Security;
+using TradeFlow.Application.AI.Commands.AssessOrderRisk;
 using TradeFlow.Application.AI.Commands.ExecuteOperationsCopilot;
 using TradeFlow.Application.AI.Commands.ParseOrderDraft;
 using TradeFlow.Application.AI.Commands.ReindexKnowledgeBase;
@@ -14,6 +15,7 @@ using TradeFlow.Application.AI.Queries.AskKnowledgeQuestion;
 using TradeFlow.Application.AI.Queries.StreamTradeBriefing;
 using TradeFlow.Application.AI.Rag;
 using TradeFlow.Application.AI.Tools;
+using TradeFlow.Application.AI.Workflows;
 
 namespace TradeFlow.Api.Endpoints;
 
@@ -74,7 +76,25 @@ public static class AiEndpoints
             .ProducesProblem(StatusCodes.Status403Forbidden)
             .ProducesProblem(StatusCodes.Status503ServiceUnavailable);
 
+        group.MapPost("/orders/{id:guid}/assess-risk", AssessOrderRiskAsync)
+            .RequireAuthorization(TradeFlowPolicies.OrderReadPolicy)
+            .WithName("AssessOrderRisk")
+            .WithSummary("Runs the deterministic multi-stage Trade Risk & Readiness workflow (Inventory, Credit/Contracts, Invariants) plus 1-call LLM executive synthesis.")
+            .Produces<OrderRiskAssessmentResponse>(StatusCodes.Status200OK)
+            .ProducesProblem(StatusCodes.Status401Unauthorized)
+            .ProducesProblem(StatusCodes.Status403Forbidden)
+            .ProducesProblem(StatusCodes.Status404NotFound);
+
         return app;
+    }
+
+    private static async Task<IResult> AssessOrderRiskAsync(
+        Guid id,
+        ISender sender,
+        CancellationToken cancellationToken)
+    {
+        var result = await sender.Send(new AssessOrderRiskCommand(id), cancellationToken);
+        return result.ToHttpResult();
     }
 
     private static async Task<IResult> ExecuteOperationsChatAsync(

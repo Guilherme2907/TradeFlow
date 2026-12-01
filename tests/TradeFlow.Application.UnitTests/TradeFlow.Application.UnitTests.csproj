@@ -22,6 +22,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\TradeFlow.Application\TradeFlow.Application.csproj" />
+    <ProjectReference Include="..\..\src\TradeFlow.McpServer\TradeFlow.McpServer.csproj" />
   </ItemGroup>
 
 </Project>

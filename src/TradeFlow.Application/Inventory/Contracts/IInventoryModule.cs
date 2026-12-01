@@ -26,4 +26,8 @@ public interface IInventoryModule
     Task<IReadOnlyList<InventoryStockSnapshot>> GetStockSnapshotsAsync(
         string? skuFilter = null,
         CancellationToken cancellationToken = default);
+
+    Task<IReadOnlyList<InventoryStockSnapshot>> GetStockByProductIdsAsync(
+        IReadOnlyCollection<Guid> productIds,
+        CancellationToken cancellationToken = default);
 }

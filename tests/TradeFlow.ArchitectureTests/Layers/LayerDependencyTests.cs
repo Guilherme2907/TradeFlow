@@ -11,6 +11,7 @@ public class LayerDependencyTests
     private static readonly System.Reflection.Assembly ApplicationAssembly = typeof(TradeFlow.Application.DependencyInjection).Assembly;
     private static readonly System.Reflection.Assembly InfrastructureAssembly = typeof(TradeFlow.Infrastructure.DependencyInjection).Assembly;
     private static readonly System.Reflection.Assembly ApiAssembly = typeof(Program).Assembly;
+    private static readonly System.Reflection.Assembly McpServerAssembly = typeof(TradeFlow.McpServer.McpJsonRpcHost).Assembly;
 
     private const string DomainNamespace = "TradeFlow.Domain";
     private const string ApplicationNamespace = "TradeFlow.Application";
@@ -93,5 +94,24 @@ public class LayerDependencyTests
 
         result.IsSuccessful.Should().BeTrue(
             $"Application layer must not depend on ASP.NET Core or System.Security.Claims. Failing types: {string.Join(", ", result.FailingTypeNames ?? [])}");
+    }
+
+    [Fact]
+    public void McpServer_ShouldRemainReadOnly_AndNotDependOn_ApiOrWriteCommands()
+    {
+        // ADR-0023: Local stdio MCP server must never couple to TradeFlow.Api or invoke mutating Application Commands
+        var result = Types.InAssembly(McpServerAssembly)
+            .ShouldNot()
+            .HaveDependencyOnAny(
+                ApiNamespace,
+                "TradeFlow.Application.Orders.Commands",
+                "TradeFlow.Application.Inventory.Commands",
+                "TradeFlow.Application.Catalog.Commands",
+                "TradeFlow.Application.Customers.Commands",
+                "TradeFlow.Application.AI.Commands")
+            .GetResult();
+
+        result.IsSuccessful.Should().BeTrue(
+            $"TradeFlow.McpServer must remain read-only and decoupled from API/Write Commands (ADR-0023). Failing types: {string.Join(", ", result.FailingTypeNames ?? [])}");
     }
 }
